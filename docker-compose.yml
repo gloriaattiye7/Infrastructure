@@ -1,0 +1,91 @@
+services:
+  ga-infra3-app:
+    build: .
+    ports:
+      - "8080:8080"
+    networks:
+      - ga-fittrack_network
+    environment:
+      - DB_HOST=${DB_HOST}
+      - DB_PORT=${DB_PORT}
+      - DB_NAME=${DB_NAME}
+      - DB_USER=${DB_USER}
+      - DB_PASSWORD=${DB_PASSWORD}
+    depends_on:
+      - ga-db
+
+  ga-index:
+    image: nginx:alpine
+    container_name: ga-index
+    volumes:
+      - ./ga-index:/usr/share/nginx/html:ro
+    ports:
+      - "8081:80"
+    networks:
+      - ga-fittrack_network
+
+  ga-db:
+    image: postgres:17.2-alpine
+    restart: always
+    ports:
+      - "5455:5432"
+    volumes:
+      - ga-db-data:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_DB=${POSTGRES_DB}
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+    networks:
+      - ga-fittrack_network
+
+  ga-reverse-proxy:
+    image: nginx:latest
+    container_name: ga-revproxy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./certbot/conf:/etc/letsencrypt
+    networks:
+      - ga-fittrack_network
+    depends_on:
+      certbot:
+        condition: service_completed_successfully
+      ga-infra3-app:
+        condition: service_started
+    command: /bin/sh -c "sleep 10 && nginx -g 'daemon off;'"
+
+  certbot:
+    build:
+      context: .
+      dockerfile: Dockerfile.certbot
+    container_name: ga-certbotdns
+    volumes:
+      - ./certbot/conf:/etc/letsencrypt
+      - ./certbot/duckdns.ini:/etc/letsencrypt/duckdns.ini:ro
+    entrypoint: ""
+    command: >
+      sh -c "certbot certonly --non-interactive --agree-tos
+      --email ${CERTBOT_EMAIL}
+      --authenticator dns-duckdns
+      --dns-duckdns-credentials /etc/letsencrypt/duckdns.ini
+      --dns-duckdns-propagation-seconds 60
+      -d ${DUCKDNS_DOMAIN}.duckdns.org"
+    depends_on:
+      - ga-duckdns
+
+  ga-duckdns:
+    image: alpine/curl
+    container_name: ga-duckdns
+    command: >
+      curl -v "https://www.duckdns.org/update?domains=${DUCKDNS_DOMAIN}&token=${DUCKDNS_TOKEN}&ip="
+    networks:
+      - ga-fittrack_network
+
+networks:
+  ga-fittrack_network:
+    driver: bridge
+
+volumes:
+  ga-db-data:
